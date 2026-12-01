@@ -119,3 +119,4 @@ fa937db6  # unpublished 2026-11-24 SOURCE_VANISHED
 078e0eca  # unpublished 2026-11-28 SOURCE_VANISHED
 7ed68baf  # unpublished 2026-11-28 SOURCE_VANISHED
 d48cf0ac  # unpublished 2026-11-28 SOURCE_VANISHED
+873b8115  # unpublished 2026-12-02 SOURCE_VANISHED
