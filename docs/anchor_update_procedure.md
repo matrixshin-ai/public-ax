@@ -26,7 +26,7 @@ GitHub Actions `auto-publish.yml`이 매일 KST 12:30에 사람 승인 없이 �
 
 - korea-industry-ax는 어떤 기사가 다른 기사의 `related`로 병합되면 그 기사의 vault 파일을 지웁니다. 이미 공개된 앵커가 이렇게 되면, 다음 자동 실행이 그 블록을 내리고 `config/auto_publish_exclude.txt`에 `SOURCE_VANISHED`로 등록합니다. 대표 기사는 아직 공개되지 않았다면 같은 실행이나 다음 실행에서 따로 공개됩니다.
 - 커밋 본문에는 `- unpublish <id> daily/<날짜>.md (SOURCE_VANISHED)`로 남고, 주간 요약에는 "원본 소멸로 내림: ID"로 표시됩니다.
-- 한 번에 5건 넘게 사라졌으면 vault 체크아웃 이상일 수 있으므로 아무것도 내리지 않고 실행을 실패시킵니다. 실패 Issue에 `VANISHED_TOO_MANY`와 건수가 나옵니다. vault 상태를 확인한 뒤 정말 내려야 하면 아래 수동 스크립트로 한 건씩 내립니다.
+- 한 번에 5건 넘게 사라졌으면 vault git 이력에서 삭제 커밋을 확인합니다. 삭제 커밋이 없는 것이 5건을 넘거나(체크아웃 이상), 확인됐더라도 전체가 30건을 넘으면 아무것도 내리지 않고 실행을 실패시킵니다. 실패 Issue에 `VANISHED_TOO_MANY`와 건수가 나옵니다. vault 상태를 확인한 뒤 정말 내려야 하면 아래 수동 스크립트로 한 건씩 내립니다.
 
 ## 공개한 앵커 내리기
 

@@ -4,6 +4,7 @@
 가짜 vault와 가짜 모델 클라이언트를 쓰므로 네트워크·API 키가 필요 없다.
 """
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -274,6 +275,51 @@ def test_too_many_vanished_fails_without_changes(tmp_path, capsys):
     (repo / "daily" / f"{PUBLISHED_DATE}.md").unlink()
     rc, report, _ = _run(source, repo, tmp_path, FakeClient())
     assert rc == 0 and sorted(u["id"] for u in report["unpublished"]) == [f"d000000{i}" for i in range(1, 6)]
+
+
+def _git_vault_with_deletions(tmp_path, n):
+    """공개 앵커 n건이 vault에서 삭제 커밋으로 지워진 상태. (source, repo)"""
+    source, repo = make_vault(tmp_path), make_repo(tmp_path)
+    ids = [f"d00000{i:02d}" for i in range(1, n + 1)]
+    (repo / "daily" / "2026-10-11.md").write_text(
+        exporter.render_daily("2026-10-11", [_anchor(i, "2026-10-11") for i in ids]), encoding="utf-8", newline="\n")
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(source), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                        "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    files = [source / "2026" / f"병합된 기사_{i}.md" for i in ids]
+    for f in files:
+        f.write_text("x", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "add")
+    for f in files:
+        f.unlink()
+    return source, repo, ids, git
+
+
+def test_many_vanished_with_delete_commit_are_unpublished(tmp_path, capsys):
+    source, repo, ids, git = _git_vault_with_deletions(tmp_path, 9)
+    # 삭제 커밋 전(작업 폴더에서만 없음 = 체크아웃 이상)이면 실패
+    rc, report, msg = _run(source, repo, tmp_path, FakeClient())
+    assert rc == 1 and report == {"error": "VANISHED_TOO_MANY", "vanished_count": 9} and msg is None
+    # 삭제 커밋이 있으면(정상 병합) 내리고 계속 진행
+    git("add", "-A")
+    git("commit", "-q", "-m", "merge")
+    rc, report, msg = _run(source, repo, tmp_path, FakeClient())
+    out = capsys.readouterr()
+    assert rc == 0 and [u["id"] for u in report["unpublished"]] == ids and report["published"]
+    assert "병합된 기사" not in out.out + out.err + msg
+    assert_no_leak(out.out + out.err + msg)
+
+
+def test_vanished_over_confirmed_cap_fails(tmp_path):
+    source, repo, _, git = _git_vault_with_deletions(tmp_path, auto_publish.MAX_VANISHED_CONFIRMED + 1)
+    git("add", "-A")
+    git("commit", "-q", "-m", "merge")
+    rc, report, msg = _run(source, repo, tmp_path, FakeClient())
+    assert rc == 1 and report["error"] == "VANISHED_TOO_MANY" and msg is None
 
 
 def test_exception_prints_type_only(tmp_path, capsys, monkeypatch):

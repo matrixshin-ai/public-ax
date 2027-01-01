@@ -59,7 +59,8 @@
   없으면 블록을 내리고 exclude에 `# unpublished <날짜> SOURCE_VANISHED`로 등록한다. vault 파일은
   korea-industry-ax `export_to_vault.py`가 그 기사를 다른 기사의 `related`로 흡수했을 때만 지운다
   (수집 기간에서 빠진 기사는 지우지 않음). 대표 기사는 보통 다음 실행에서 따로 공개된다.
-  한 번에 **5건 넘게** 사라졌으면 vault 체크아웃 이상으로 보고 아무것도 내리지 않고(요약 생성도 안 함)
+  5건 넘게 사라졌으면 vault git 이력에서 삭제 커밋을 확인한다(그래서 vault는 `fetch-depth: 0`).
+  **삭제 커밋이 없는 것이 5건 초과**(체크아웃 이상)이거나 **전체 30건 초과**면 아무것도 내리지 않고(요약 생성도 안 함)
   실패 처리 → 실패 Issue 제목·본문에 `VANISHED_TOO_MANY`와 건수.
 - 커밋: 실행 1회당 1개. 제목 `auto-publish YYYY-MM-DD: N anchors[, M unpublished]`, 본문
   `- <id> daily/<날짜>.md [quality: ...]` / `- unpublish <id> daily/<날짜>.md (SOURCE_VANISHED)`.
@@ -118,6 +119,11 @@
 - `690b32fa` 내림(`f8f4208`): 실행이 vault를 받은 23:52 UTC 직후 23:54 UTC export에서 대표 기사
   `8e3e7880`(A그룹, 미공개)의 related로 병합돼 vault 파일이 지워짐. 대표 기사는 다음 실행에서 공개 대상.
   → 재발 대비로 원본 소멸 자동 내림 추가, 정기 실행을 KST 12:30으로 변경.
+
+### 2027-01-01 — VANISHED_TOO_MANY 연속 실패 수정
+- 2026-12-05~12-31 정기 실행 27회 연속 실패. 12-03자 현대차 울산공장 기사 9건이 12-04 10:58 UTC export
+  한 번에 다른 기사의 `related`로 정상 병합됐는데 5건 한도에 걸림. 실패하면 내리지 않으므로 매일 같은 9건으로 반복.
+- 한도만 올리지 않고 vault 삭제 커밋 유무로 정상 병합과 체크아웃 이상을 구분하도록 변경.
 
 ## 남은 일
 

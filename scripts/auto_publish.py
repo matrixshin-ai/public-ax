@@ -12,8 +12,9 @@ public-ax 자동 공개 (GitHub Actions auto-publish.yml 전용, 사람 승인 �
     ("울산 정책 참고사례"로 보정). 보정 코드는 커밋 메시지와 주간 요약에 ID와 함께 남는다.
   - 요약·관련성의 줄바꿈·연속 공백은 검사 전에 한 칸으로 정리한다.
 - 원본 소멸: 공개된 앵커의 vault 파일(파일명 끝 anchor_id 기준)이 사라졌으면(예: 다른 기사의
-  related로 병합) 그 블록을 내리고 exclude에 등록한다(SOURCE_VANISHED). 한 번에 MAX_VANISHED건을
-  넘게 사라졌으면 vault 체크아웃 이상으로 보고 아무것도 하지 않고 실패한다(VANISHED_TOO_MANY).
+  related로 병합) 그 블록을 내리고 exclude에 등록한다(SOURCE_VANISHED). MAX_VANISHED건을 넘으면
+  vault git 이력에서 삭제 커밋을 확인한다. 삭제 커밋이 없는 것이 MAX_VANISHED건을 넘거나(체크아웃 이상),
+  확인됐더라도 전체가 MAX_VANISHED_CONFIRMED건을 넘으면 아무것도 하지 않고 실패한다(VANISHED_TOO_MANY).
 - 출력 규칙(공개 로그): 건수·anchor_id·사유 코드·daily 파일명만 출력한다. 기사 제목·URL·본문,
   원문 일치 문장, 생성 요약·관련성 문장, API 오류 원문은 출력하지 않는다. 예외도 타입 이름만.
   tests/test_auto_publish_logs.py가 이 규칙을 검증한다.
@@ -23,6 +24,7 @@ import argparse
 import collections
 import json
 import os
+import subprocess
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -37,7 +39,8 @@ selector = exporter.selector
 KST = timezone(timedelta(hours=9))
 LOOKBACK_DAYS = 7
 MAX_ATTEMPTS = 3
-MAX_VANISHED = 5  # 한 번에 이보다 많이 사라지면 오작동으로 보고 내리지 않는다
+MAX_VANISHED = 5  # 삭제 커밋이 확인되지 않은 소멸이 이보다 많으면 체크아웃 이상으로 보고 내리지 않는다
+MAX_VANISHED_CONFIRMED = 30  # 삭제 커밋이 있어도 한 번에 이보다 많으면 export 오작동으로 보고 내리지 않는다
 VANISHED_CODE = "SOURCE_VANISHED"
 FALLBACK_LABEL = "울산 정책 참고사례"  # 라벨이 허용값 밖일 때 보수적인 쪽으로 보정
 COMMIT_PREFIX = "auto-publish"
@@ -65,6 +68,27 @@ def find_vanished(source: Path, texts: dict) -> list:
     present = {m.group(1) for p in source.rglob("*.md") if (m := selector.ANCHOR_ID_RE.search(p.name))}
     published = set().union(*(selector.PUBLISHED_ID_RE.findall(t) for t in texts.values()))
     return sorted(published - present)
+
+
+def deleted_in_history(source: Path) -> set:
+    """vault git 이력에 삭제 커밋이 있는 anchor_id. git 저장소가 아니거나 실패하면 빈 집합(= 확인 안 됨).
+    shallow clone이면 이력이 없어 확인되지 않으므로 워크플로는 fetch-depth: 0으로 받는다."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(source), "log", "--no-renames", "--diff-filter=D", "--name-only", "-z", "--format=",
+             "--", "."], check=True, capture_output=True).stdout.decode("utf-8", errors="replace")
+    except (OSError, subprocess.CalledProcessError):
+        return set()
+    return {m.group(1) for name in out.split("\0") if (m := selector.ANCHOR_ID_RE.search(name))}
+
+
+def check_vanished(source: Path, vanished: list):
+    """정상 병합으로 보기 어려운 대량 소멸이면 VanishedTooMany."""
+    if len(vanished) <= MAX_VANISHED:
+        return
+    unconfirmed = set(vanished) - deleted_in_history(source)
+    if len(unconfirmed) > MAX_VANISHED or len(vanished) > MAX_VANISHED_CONFIRMED:
+        raise VanishedTooMany(len(vanished))
 
 
 def codes_of(issues) -> list:
@@ -141,8 +165,7 @@ def run(source: Path, repo_root: Path, client, model: str, effort: str = "medium
 
     # 원본 소멸 앵커 내리기 (메모리에서만, 쓰기는 마지막에 한 번에)
     vanished = find_vanished(source, texts)
-    if len(vanished) > MAX_VANISHED:
-        raise VanishedTooMany(len(vanished))
+    check_vanished(source, vanished)
     unpublished, touched = [], set()  # touched: 블록을 지운 날짜
     for aid in vanished:
         for d in sorted(texts):
@@ -291,7 +314,7 @@ def main(argv=None, client=None):
             Path(args.commit_message).write_text(msg, encoding="utf-8", newline="\n")
         return 0
     except VanishedTooMany as e:
-        log(f"ERROR VANISHED_TOO_MANY count={e.count} (최대 {MAX_VANISHED}건) - 아무것도 내리지 않았습니다")
+        log(f"ERROR VANISHED_TOO_MANY count={e.count} (삭제 커밋 미확인 {MAX_VANISHED}건 또는 전체 {MAX_VANISHED_CONFIRMED}건 초과) - 아무것도 내리지 않았습니다")
         write_error(args.report, "VANISHED_TOO_MANY", vanished_count=e.count)
         return 1
     except Exception as e:  # noqa: BLE001 - traceback·예외 메시지는 기사 내용을 담을 수 있어 타입만 출력
