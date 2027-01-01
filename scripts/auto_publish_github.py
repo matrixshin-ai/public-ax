@@ -3,6 +3,9 @@ auto-publish 알림 (GitHub Issue). gh CLI와 GH_TOKEN을 쓴다. 표준 라이�
 
 - hold --report <auto_publish 결과 JSON>: 이번 실행에서 처음 보류된 anchor_id가 있으면 Issue 1건.
   이미 열려 있는 hold Issue에 있는 ID는 다시 올리지 않는다 (보류 앵커는 매일 재시도되므로).
+- failure [--report]: 실행 실패 알림. 같은 사유의 열린 실패 Issue가 있으면 댓글만 달고, 없으면 새로 연다.
+  성공 없이 실패한 날짜(KST)가 URGENT_DAYS일이 되면 [긴급] Issue를 1건 연다(열려 있으면 다시 열지 않음).
+- recovered: 실행이 성공하면 열린 실패·긴급 Issue에 댓글을 달고 닫는다.
 - weekly: 지난 7일 공개 건수(auto-publish 커밋), 품질 보정 공개, 보류 건(hold Issue), 원본 소멸로
   내린 앵커(auto-publish 커밋의 unpublish 줄), 실행 실패 수를 Issue 1건으로 올린다.
 - Issue 본문에는 anchor_id·사유 코드·건수·실행 링크만 쓴다.
@@ -21,6 +24,11 @@ from datetime import datetime, timedelta, timezone
 KST = timezone(timedelta(hours=9))
 LABEL_HOLD = "auto-publish-hold"
 LABEL_WEEKLY = "auto-publish-weekly"
+LABEL_FAILURE = "auto-publish-failure"
+LABEL_URGENT = "auto-publish-urgent"
+URGENT_DAYS = 3
+UNKNOWN_REASON = "UNKNOWN"  # 결과 JSON을 쓰기 전에 실패한 경우 (체크아웃·설치·테스트 단계 등)
+REASON_RE = re.compile(r"^\w+$", re.A)
 WORKFLOW = "auto-publish.yml"
 COMMIT_PREFIX = "auto-publish"
 ID_LINE_RE = re.compile(r"^- `?([0-9a-f]{8})`?\s*(?:—|-)?\s*(.*)$", re.M)
@@ -50,6 +58,94 @@ def hold_issue(report: dict, already_reported: set):
     if run_url():
         lines += ["", f"실행: {run_url()}"]
     return title, "\n".join(lines) + "\n"
+
+
+def failure_reason(report_path: str):
+    """(사유 코드, 사라진 앵커 수 | None). 코드 형식이 아니면 내용을 옮기지 않고 UNKNOWN."""
+    try:
+        with open(report_path, encoding="utf-8") as f:
+            report = json.load(f)
+    except (OSError, ValueError):
+        return UNKNOWN_REASON, None
+    reason = str(report.get("error") or "")
+    return (reason if REASON_RE.match(reason) else UNKNOWN_REASON), report.get("vanished_count")
+
+
+def failure_issue(reason: str, count, today: str):
+    title = f"[auto-publish] 실행 실패 {today} ({reason})"
+    lines = ["자동 공개 실행이 실패했습니다. 이번 실행에서는 아무것도 공개되지 않았을 수 있습니다.", "",
+             f"사유 코드: {reason}"]
+    if count:
+        lines.append(f"원본이 사라진 공개 앵커 {count}건 - 삭제 커밋이 확인되지 않은 것이 5건을 넘거나 전체가 30건을 넘어 "
+                     "내리지 않음. vault 상태를 확인하세요.")
+    lines += ["", "같은 사유로 다시 실패하면 이 Issue에 댓글로 남고, 실행이 성공하면 자동으로 닫힙니다."]
+    if run_url():
+        lines += ["", f"실행: {run_url()}"]
+    return title, "\n".join(lines) + "\n"
+
+
+def same_reason_issue(issues: list, reason: str):
+    """같은 사유의 열린 실패 Issue 번호 (여러 개면 가장 오래된 것)."""
+    return min((i["number"] for i in issues if i["title"].endswith(f"({reason})")), default=None)
+
+
+def failed_days(runs: list, today: str, current_run_id: str = "") -> list:
+    """마지막 성공 이후 실패한 날짜(KST, 오름차순). 지금 실패 중인 실행은 today로 센다.
+    예약 실행이 밀려 날짜가 건너뛰거나 하루에 두 번 돌 수 있어 날짜 수로 판정한다."""
+    days = {today}
+    for r in sorted(runs, key=lambda r: r["createdAt"], reverse=True):
+        if str(r["databaseId"]) == current_run_id:
+            continue
+        if r["conclusion"] == "success":
+            break
+        if r["conclusion"] in ("failure", "timed_out", "startup_failure"):
+            started = datetime.fromisoformat(r["createdAt"].replace("Z", "+00:00"))
+            days.add(started.astimezone(KST).date().isoformat())
+    return sorted(days)
+
+
+def open_issues(label: str) -> list:
+    return json.loads(gh("issue", "list", "--label", label, "--state", "open", "--limit", "200",
+                         "--json", "number,title"))
+
+
+def notify_failure(report_path: str, now: datetime, dry_run: bool):
+    today = now.date().isoformat()
+    reason, count = failure_reason(report_path)
+    title, body = failure_issue(reason, count, today)
+    number = same_reason_issue(open_issues(LABEL_FAILURE), reason)
+    if number is None:
+        number = create_issue(title, body, LABEL_FAILURE, dry_run)
+    else:
+        comment = f"{today} 같은 사유로 다시 실패했습니다. ({reason})" + (f"\n\n실행: {run_url()}" if run_url() else "")
+        if dry_run:
+            print(f"[dry-run] #{number} 댓글\n{comment}")
+        else:
+            gh("issue", "comment", str(number), "--body", comment)
+            print(f"기존 실패 Issue #{number}에 댓글을 달았습니다.")
+
+    runs = json.loads(gh("run", "list", "--workflow", WORKFLOW, "--limit", "50",
+                         "--json", "databaseId,conclusion,createdAt"))
+    days = failed_days(runs, today, os.environ.get("GITHUB_RUN_ID", ""))
+    if len(days) < URGENT_DAYS or open_issues(LABEL_URGENT):
+        return
+    if not dry_run:
+        subprocess.run(["gh", "label", "create", LABEL_URGENT, "--color", "B60205",
+                        "--description", "자동 공개 연속 실패"], capture_output=True)  # 이미 있으면 실패해도 무시
+    create_issue(f"[긴급] auto-publish {len(days)}일 연속 실패 ({days[0]} ~ {days[-1]})",
+                 f"성공 없이 {len(days)}일째 실패하고 있어 새 앵커가 공개되지 않습니다.\n\n"
+                 f"- 최근 사유 코드: {reason}\n" + (f"- 실패 Issue: #{number}\n" if number else "")
+                 + "\n실행이 성공하면 자동으로 닫힙니다.\n", LABEL_URGENT, dry_run)
+
+
+def close_recovered(dry_run: bool):
+    comment = "자동 공개 실행이 성공해 자동으로 닫습니다." + (f"\n\n실행: {run_url()}" if run_url() else "")
+    for issue in open_issues(LABEL_FAILURE) + open_issues(LABEL_URGENT):
+        if dry_run:
+            print(f"[dry-run] #{issue['number']} 닫기")
+            continue
+        gh("issue", "close", str(issue["number"]), "--comment", comment)
+        print(f"복구 확인 - Issue #{issue['number']} 닫음")
 
 
 def ids_in_open_hold_issues() -> set:
@@ -138,6 +234,11 @@ def main():
     p_hold = sub.add_parser("hold")
     p_hold.add_argument("--report", required=True)
     p_hold.add_argument("--dry-run", action="store_true")
+    p_fail = sub.add_parser("failure")
+    p_fail.add_argument("--report", required=True)
+    p_fail.add_argument("--dry-run", action="store_true")
+    p_ok = sub.add_parser("recovered")
+    p_ok.add_argument("--dry-run", action="store_true")
     p_week = sub.add_parser("weekly")
     p_week.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -149,6 +250,10 @@ def main():
             print("새로 보류된 앵커 없음: Issue를 만들지 않습니다.")
             return
         create_issue(*issue, LABEL_HOLD, args.dry_run)
+    elif args.cmd == "failure":
+        notify_failure(args.report, datetime.now(KST), args.dry_run)
+    elif args.cmd == "recovered":
+        close_recovered(args.dry_run)
     else:
         now = datetime.now(KST)
         start, published, quality, held, total, failed, vanished = collect_weekly(now)

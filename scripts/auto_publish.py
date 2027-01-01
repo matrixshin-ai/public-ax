@@ -157,7 +157,7 @@ def last_published_date(daily_dir: Path):
 
 def run(source: Path, repo_root: Path, client, model: str, effort: str = "medium",
         max_attempts: int = MAX_ATTEMPTS, lookback_days: int = LOOKBACK_DAYS, write: bool = False,
-        today: str = None) -> dict:
+        today: str = None, since: str = None) -> dict:
     daily_dir = repo_root / "daily"
     exclude_path = repo_root / "config" / "auto_publish_exclude.txt"
     today = today or datetime.now(KST).date().isoformat()
@@ -175,7 +175,8 @@ def run(source: Path, repo_root: Path, client, model: str, effort: str = "medium
                 unpublished.append({"id": aid, "daily": f"daily/{d}.md", "reason": VANISHED_CODE})
 
     last = last_published_date(daily_dir)
-    since = (date.fromisoformat(last) - timedelta(days=lookback_days)).isoformat() if last else None
+    if since is None and last:
+        since = (date.fromisoformat(last) - timedelta(days=lookback_days)).isoformat()
     exclude = selector.published_anchor_ids(daily_dir) | selector.excluded_anchor_ids(exclude_path)
     anchors = exporter.collect_anchors(source, since, None, frozenset(exclude))
     log(f"[auto-publish] {today} since={since} 대상 {len(anchors)}건, 원본 소멸 {len(vanished)}건, 모델 {model} "
@@ -292,6 +293,8 @@ def main(argv=None, client=None):
     parser.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--max-attempts", type=int, default=MAX_ATTEMPTS)
     parser.add_argument("--lookback-days", type=int, default=LOOKBACK_DAYS)
+    parser.add_argument("--since", type=selector.iso_date,
+                        help="후보 시작일 (vault 보충분 공개용, 기본: 마지막 공개 날짜 - lookback)")
     parser.add_argument("--today", type=selector.iso_date, help="기준 날짜 (기본: 오늘 KST)")
     parser.add_argument("--write", action="store_true", help="daily·index·README를 실제로 씀 (없으면 dry-run)")
     parser.add_argument("--report", help="결과 JSON 경로 (ID·코드·파일명만)")
@@ -306,7 +309,7 @@ def main(argv=None, client=None):
             import anthropic
             client = anthropic.Anthropic(max_retries=4)
         report = run(Path(source_arg), Path(args.repo_root), client, args.model, args.effort,
-                     args.max_attempts, args.lookback_days, args.write, args.today)
+                     args.max_attempts, args.lookback_days, args.write, args.today, args.since)
         if args.report:
             Path(args.report).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         msg = commit_message(report)

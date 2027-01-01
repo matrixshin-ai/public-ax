@@ -412,3 +412,78 @@ def test_weekly_closes_only_previous_issues():
     assert notify.weekly_issues_to_close([], 4) == []
     assert notify.close_comment(12) == "다음 주간 요약 #12 생성으로 자동 종료"
     assert_no_leak(notify.close_comment(12))
+
+
+def test_since_option_reaches_backfilled_articles(tmp_path):
+    source, repo = make_vault(tmp_path), make_repo(tmp_path)
+    (repo / "daily" / "2026-12-31.md").write_text(
+        exporter.render_daily("2026-12-31", [_anchor("b0000001", "2026-12-31")]), encoding="utf-8", newline="\n")
+    _, report, _ = _run(source, repo, tmp_path, FakeClient())
+    assert report["since"] == "2026-12-24" and report["candidates"] == 0
+    path = tmp_path / "since.json"
+    assert auto_publish.main(["--source", str(source), "--repo-root", str(repo), "--since", DATE,
+                              "--report", str(path)], client=FakeClient()) == 0
+    report = json.loads(path.read_text(encoding="utf-8"))
+    assert report["since"] == DATE and report["candidates"] > 0
+
+
+def _fail_run(rid, created, conclusion="failure"):
+    return {"databaseId": rid, "createdAt": created, "conclusion": conclusion}
+
+
+def test_failed_days_counts_kst_dates_since_last_success():
+    runs = [_fail_run(5, "2026-12-16T14:45:00Z", ""), _fail_run(4, "2026-12-15T23:40:00Z"),  # 둘 다 KST 12-16
+            _fail_run(3, "2026-12-14T19:54:00Z"), _fail_run(2, "2026-12-14T04:00:00Z", "success"),
+            _fail_run(1, "2026-12-13T04:00:00Z")]
+    assert notify.failed_days(runs, "2026-12-16", "5") == ["2026-12-15", "2026-12-16"]
+
+
+def test_failure_reason_never_copies_free_text(tmp_path):
+    p = tmp_path / "r.json"
+    assert notify.failure_reason(str(p)) == ("UNKNOWN", None)
+    p.write_text(json.dumps({"error": CASES["a0000001"][1]}), encoding="utf-8")
+    assert notify.failure_reason(str(p)) == ("UNKNOWN", None)
+    p.write_text(json.dumps({"error": "VANISHED_TOO_MANY", "vanished_count": 9}), encoding="utf-8")
+    assert notify.failure_reason(str(p)) == ("VANISHED_TOO_MANY", 9)
+
+
+def test_failure_comments_then_urgent_once_then_recovers(tmp_path, monkeypatch, capsys):
+    from datetime import datetime
+    report = tmp_path / "r.json"
+    issues, runs, calls = [], [], []
+
+    def fake_gh(*args):
+        if args[:2] == ("run", "list"):
+            return json.dumps(runs)
+        if args[:2] == ("issue", "list"):
+            label = args[args.index("--label") + 1]
+            return json.dumps([i for i in issues if i["label"] == label])
+        calls.append((args[1], args[2] if args[1] != "create" else args[args.index("--title") + 1]))
+        if args[1] == "create":
+            issues.append({"number": len(issues) + 1, "title": args[args.index("--title") + 1],
+                           "label": args[args.index("--label") + 1]})
+            return f"https://example.com/issues/{len(issues)}\n"
+        return ""
+
+    monkeypatch.setattr(notify, "gh", fake_gh)
+    monkeypatch.setattr(notify.subprocess, "run", lambda *a, **k: None)
+
+    def fail(day, reason):
+        report.write_text(json.dumps({"error": reason}), encoding="utf-8")
+        notify.notify_failure(str(report), datetime(2026, 12, day, 13, tzinfo=notify.KST), False)
+        runs.append(_fail_run(day, f"2026-12-{day:02d}T04:00:00Z"))
+
+    fail(5, "VANISHED_TOO_MANY")
+    fail(6, "VANISHED_TOO_MANY")
+    assert calls == [("create", "[auto-publish] 실행 실패 2026-12-05 (VANISHED_TOO_MANY)"), ("comment", "1")]
+    calls.clear()
+    fail(7, "APIError")  # 다른 사유면 새 Issue, 3일째면 긴급 1건
+    assert calls == [("create", "[auto-publish] 실행 실패 2026-12-07 (APIError)"),
+                     ("create", "[긴급] auto-publish 3일 연속 실패 (2026-12-05 ~ 2026-12-07)")]
+    calls.clear()
+    fail(8, "VANISHED_TOO_MANY")  # 긴급 Issue가 열려 있으면 다시 만들지 않음
+    assert calls == [("comment", "1")]
+    calls.clear()
+    notify.close_recovered(False)
+    assert calls == [("close", "1"), ("close", "2"), ("close", "3")]
+    assert_no_leak(capsys.readouterr().out)

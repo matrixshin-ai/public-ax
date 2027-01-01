@@ -7,10 +7,16 @@ on:
   schedule:
     - cron: '30 3 * * *'   # 매일 KST 12:30 (korea-industry-ax export 이후)
   workflow_dispatch:
+    inputs:
+      since:
+        description: '후보 시작일 YYYY-MM-DD (vault 보충분 공개용, 비우면 마지막 공개 -7일)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
   issues: write
+  actions: read   # 연속 실패 일수 확인
 
 concurrency:
   group: public-ax-publish
@@ -46,9 +52,11 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           AX_SUMMARY_MODEL: ${{ vars.AX_SUMMARY_MODEL }}
+          SINCE: ${{ inputs.since }}
           AX_VAULT_SOURCE: ${{ github.workspace }}/vault/AX뉴스
         run: >-
           python scripts/auto_publish.py --write
+          ${SINCE:+--since "$SINCE"}
           --report "$RUNNER_TEMP/report.json"
           --commit-message "$RUNNER_TEMP/commit_msg.txt"
 
@@ -70,17 +78,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/auto_publish_github.py hold --report "$RUNNER_TEMP/report.json"
 
+      - name: Close failure issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/auto_publish_github.py recovered
+
       - name: Failure issue
         if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          REASON=$(jq -r '.error // empty' "$RUNNER_TEMP/report.json" 2>/dev/null || true)
-          COUNT=$(jq -r '.vanished_count // empty' "$RUNNER_TEMP/report.json" 2>/dev/null || true)
-          gh issue create --label auto-publish-failure \
-            --title "[auto-publish] 실행 실패 $(TZ=Asia/Seoul date +%F)${REASON:+ ($REASON)}" \
-            --body "자동 공개 실행이 실패했습니다. 이번 실행에서는 아무것도 공개되지 않았을 수 있습니다.
-          ${REASON:+
-          사유 코드: $REASON${COUNT:+ (원본이 사라진 공개 앵커 ${COUNT}건 - 삭제 커밋이 확인되지 않은 것이 5건을 넘거나 전체가 30건을 넘어 내리지 않음. vault 상태를 확인하세요)}}
-
-          실행: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        run: python3 scripts/auto_publish_github.py failure --report "$RUNNER_TEMP/report.json"

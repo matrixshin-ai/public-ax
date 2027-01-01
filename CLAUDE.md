@@ -30,7 +30,7 @@
 | `scripts/export_direct_anchors.py` | daily 생성·덧붙이기, `index.md`·`README.md` 갱신, `--retag` |
 | `scripts/anchor_safety.py` | 원문 50자 연속 복사, 템플릿 외 줄, private 경로 형식, 로컬 경로, review 메모, `[미작성]` 검사. `*_issues`는 사유 코드 포함 |
 | `scripts/auto_publish.py` | 자동 공개 본체(CI 전용). 앵커별 판정, 품질 보정, ID·코드만 출력, 결과 JSON·커밋 메시지 생성 |
-| `scripts/auto_publish_github.py` | `hold`(새 보류 ID Issue, 열린 Issue와 중복 제외) / `weekly`(주간 요약 Issue) |
+| `scripts/auto_publish_github.py` | `hold`(새 보류 ID Issue, 열린 Issue와 중복 제외) / `failure`(실패·긴급 Issue) / `recovered`(성공 시 닫기) / `weekly`(주간 요약 Issue) |
 | `scripts/unpublish_anchor.py` | 공개 앵커 하나 내리기: 블록 제거 → 번호·anchor_count·index·README 재계산 → exclude 등록 |
 | `config/auto_publish_exclude.txt` | 공개 철회 ID. 자동·수동 갱신 모두 다시 고르지 않음 |
 
@@ -48,6 +48,7 @@
   직전(대략 KST 08:50~12:00)에 수동 실행하면 vault 삭제와 엇갈릴 수 있다(10-17 `690b32fa` 사례).
 - 인증: ax-vault-full 읽기 전용 deploy key → Secret `AX_VAULT_FULL_READ_KEY`. Claude API → Secret `ANTHROPIC_API_KEY`.
 - 후보 범위: 마지막 공개 날짜 − 7일 이후, 공개된 ID·exclude 제외. 보류 앵커는 이 기간 동안 매일 재시도.
+  vault에 뒤늦게 보충한 과거 기사는 범위 밖이므로 `gh workflow run auto-publish.yml -f since=YYYY-MM-DD`로 공개한다.
 - **COPY_RUN 기준 50자 (summary·관련성 모두).** 이유: AX 기사는 영문 약어 + 풀이 + 한국어 대응어
   조합이 많아 고유명칭만으로 40자를 넘는 경우가 많다. 3회 재생성 후에도 걸리면 보류.
 - 보류(공개 안 함): `SUMMARY_API_ERROR`·`SUMMARY_REFUSAL`·`SUMMARY_TRUNCATED`·`SUMMARY_PARSE`·`SUMMARY_EMPTY`,
@@ -66,7 +67,8 @@
   `- <id> daily/<날짜>.md [quality: ...]` / `- unpublish <id> daily/<날짜>.md (SOURCE_VANISHED)`.
   공개·내림 모두 0건이면 커밋 안 함. 작성자 github-actions[bot].
 - 알림(Issue): 새 보류 ID가 있으면 `auto-publish-hold`(열린 hold Issue에 이미 있는 ID는 제외),
-  실행 실패 시 `auto-publish-failure`(사유 코드가 있으면 함께), 주간 요약 `auto-publish-weekly`
+  실행 실패 시 `auto-publish-failure`(같은 사유의 열린 Issue가 있으면 댓글만),
+  성공 없이 3일(KST) 연속 실패하면 `auto-publish-urgent` [긴급] Issue 1건(실패·긴급 Issue는 다음 성공 때 자동으로 닫음), 주간 요약 `auto-publish-weekly`
   (공개·품질 보정·보류·"원본 소멸로 내림: ID"·실행 실패). 새 주간 요약을 만든 뒤 이전에 열린 주간
   요약 Issue는 "다음 주간 요약 #N 생성으로 자동 종료" 댓글과 함께 닫는다(생성 실패 시 닫지 않음).
 - 앵커 내리기: `python scripts/unpublish_anchor.py <id> [<id> ...] [--reason CODE]`(dry-run) → `--write`
